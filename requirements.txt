@@ -1,0 +1,5 @@
+dghs-imgutils
+opencv-python-headless
+imagehash
+pillow
+numpy
