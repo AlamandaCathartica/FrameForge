@@ -1,7 +1,7 @@
 """Cloudflare quick tunnel (trycloudflare.com, free, no account) for running the GUI on Colab."""
 import os, platform, re, shutil, stat, subprocess, threading, urllib.request
 
-URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+URL_RE = re.compile(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com")
 
 
 def ensure_binary(cache_dir, log=print):
@@ -29,11 +29,13 @@ def start(port, cache_dir, on_url, on_error=print):
       exe = ensure_binary(cache_dir, on_error)
       proc = subprocess.Popen([exe, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+      tail = []
       for line in proc.stdout:
+        tail = (tail + [line.rstrip()])[-8:]
         m = URL_RE.search(line)
         if m:
           on_url(m.group(0))
-      on_error("cloudflared exited.")
+      on_error("cloudflared exited. Last output:\n" + "\n".join(tail))
     except Exception as e:
       on_error(f"Tunnel failed: {e}")
   threading.Thread(target=run, daemon=True).start()
