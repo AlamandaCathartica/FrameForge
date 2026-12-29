@@ -629,10 +629,10 @@
 <section id="pane-dataset" class="active"><div class="panel tight">
 <div class="seg" id="viewSeg"><button type="button" data-view="all" aria-pressed="true">Dataset</button><button type="button" data-view="similar" aria-pressed="false">Sort by similarity</button><button type="button" data-view="upscale" aria-pressed="false">Upscale image</button></div>
 <div class="view active" id="view-all"><div class="row between"><h2 class="panel-title t-title" id="count">0 images</h2><a class="btn tonal small" href="/api/download">Download ZIP</a></div><div class="gallery" id="gallery"></div></div>
-<div class="view" id="view-similar"><p class="t-body">Tap the images to keep. The sharpest of each group is already ticked. The rest of this list moves to the trash folder.</p>
+<div class="view" id="view-similar"><button class="btn filled big" type="button" id="sort">Start sorting</button><p class="t-body">Tap the images to keep. The sharpest of each group is already ticked. The rest of this list moves to the trash folder.</p>
 <label class="field"><input id="limit" type="number" step="any" value="0.95" placeholder=" "><span>Similarity (higher is stricter, 0.90 to 0.99)</span></label>
-<div class="row between"><button class="btn tonal small" type="button" id="sort">Group images</button><button class="btn danger small" type="button" id="keep" disabled>Keep selected</button></div><div id="groups"></div></div>
-<div class="view" id="view-upscale"><label class="field"><input id="min_side" type="number" value="800" placeholder=" "><span>Output: minimum short side</span></label><label class="field"><input id="target" type="number" value="2048" placeholder=" "><span>Output: maximum long side</span></label><label class="field"><select id="upscaler"><option value="nomos">2x NomosUni (faster)</option><option value="gtav">4x Textures GTAV (slower)</option><option value="none">None (plain resize)</option></select><span>Upscaler</span></label><button class="btn filled big" type="button" id="finalize">Upscale and resize</button></div>
+<div class="row between"><button class="btn danger small" type="button" id="keep" disabled>Keep selected</button></div><div id="groups"></div></div>
+<div class="view" id="view-upscale"><button class="btn filled big" type="button" id="finalize">Start upscaling</button><label class="field"><input id="min_side" type="number" value="800" placeholder=" "><span>Output: minimum short side</span></label><label class="field"><input id="target" type="number" value="2048" placeholder=" "><span>Output: maximum long side</span></label><label class="field"><select id="upscaler"><option value="nomos">2x NomosUni (faster)</option><option value="gtav">4x Textures GTAV (slower)</option><option value="none">None (plain resize)</option></select><span>Upscaler</span></label></div>
 </div></section>
 <section id="pane-log"><div class="logbox" id="logBox" style="min-height:360px"></div></section>
 </div></div></div></div>
@@ -680,6 +680,7 @@ async function poll(){
     $("chip").textContent=run?"Working":"Idle"; $("chip").className="status"+(run?" train":"");
     $("phase").textContent=s.current; $("work").textContent=s.work; $("progress").firstChild.style.width=s.progress*100+"%";
     all('[data-act="start"]').forEach(b=>b.disabled=run); all('[data-act="stop"]').forEach(b=>b.disabled=!run);
+    $("sort").disabled=$("finalize").disabled=run||!s.dataset.length;
     for(const k of ["refs","videos"]) $(k).replaceChildren(...s[k].map(f=>el("button",{className:"chip",textContent:f+" ×",title:"Remove "+f,onclick:()=>del(k,f)})));
     $("count").textContent=s.dataset.length+" images";
     if(!run && ver!==s.status+s.progress){ver=s.status+s.progress;stamp++}

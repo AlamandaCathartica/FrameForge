@@ -17,7 +17,7 @@ A simple web interface for building **character datasets from anime videos**. It
 - Every frame is read, frames showing the same drawing are grouped, and only the sharpest one of each group is used.
 - Characters are detected and matched against your references, so other characters are filtered out.
 - Images get a standard ratio (1:1, 3:4, 4:3, 2:3, 3:2, 9:16, 16:9), 800 px or more on the short side and up to 2048 px on the long side.
-- After extracting and deleting what you don't want, open **Upscale image** and press **Upscale and resize**. Small crops are upscaled with 2xNomosUni or 4xTextures GTAV, in 512 px tiles.
+- After extracting and deleting what you don't want, open **Upscale image** and press **Start upscaling**. Small crops are upscaled with 2xNomosUni or 4xTextures GTAV, in 512 px tiles.
 - Progress bar, live log and a **Stop** button.
 
 **Clean up**
