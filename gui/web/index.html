@@ -602,6 +602,12 @@
   .gallery figure{margin:0;position:relative} .gallery img{width:100%;aspect-ratio:3/4;object-fit:contain;border-radius:12px;background:var(--md-sys-color-surface-container-highest)}
   .gallery button{position:absolute;top:4px;right:4px} .panel .field,.panel .btn.big{margin-top:12px}
   a.btn{text-decoration:none}
+  .view{display:none;flex-direction:column;gap:12px}.view.active{display:flex}
+  #viewSeg{flex:none}
+  .group{border-top:1px solid var(--md-sys-color-outline-variant);padding:12px 0}
+  .group p{margin:0 0 8px}
+  .gallery figure.pick{cursor:pointer}.gallery figure.sel img{outline:3px solid var(--md-sys-color-primary);outline-offset:-3px}
+  .gallery figure.sel::after{content:"✓";position:absolute;top:6px;right:6px;width:24px;height:24px;border-radius:12px;display:grid;place-items:center;background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary)}
 </style>
 </head>
 <body data-pane="setup">
@@ -612,7 +618,7 @@
 <header class="topbar"><h1 class="t-headline">FrameForge</h1></header>
 <div class="section"><div class="panel"><h2 class="panel-title t-title">Character references</h2><label class="btn tonal big">Add reference images<input type="file" multiple hidden accept="image/*" data-kind="refs"></label><div class="row" style="flex-wrap:wrap" id="refs"></div></div></div>
 <div class="section"><div class="panel"><h2 class="panel-title t-title">Videos</h2><label class="btn tonal big">Add videos<input type="file" multiple hidden accept=".mp4,.mkv,.avi,.webm,.mov" data-kind="videos"></label><div class="row" style="flex-wrap:wrap" id="videos"></div><p class="hint t-small">For large files, copy them into <span id="work"></span>/videos.</p></div></div>
-<div class="section"><div class="panel"><h2 class="panel-title t-title">Extraction</h2><p class="t-label">Crop framings</p><label class="sw-row"><span class="t-body">Whole character</span><span class="switch"><input type="checkbox" name="crop" value="person" checked><i></i></span></label><label class="sw-row"><span class="t-body">Half body</span><span class="switch"><input type="checkbox" name="crop" value="halfbody" checked><i></i></span></label><label class="sw-row"><span class="t-body">Head</span><span class="switch"><input type="checkbox" name="crop" value="head" checked><i></i></span></label><label class="sw-row"><span class="t-body">Only the largest framing per character</span><span class="switch"><input type="checkbox" id="one_each" checked><i></i></span></label><label class="field"><input id="change" type="number" step="any" value="6" placeholder=" "><span>Frame change sensitivity (lower keeps more)</span></label><label class="field"><input id="max_gap" type="number" step="any" value="2" placeholder=" "><span>Longest gap between picks (seconds)</span></label><label class="field"><input id="threshold" type="number" step="any" value="" placeholder=" "><span>Match threshold (empty is automatic)</span></label><label class="field"><input id="pad" type="number" step="any" value="0.08" placeholder=" "><span>Crop margin</span></label><label class="field"><input id="blur" type="number" step="any" value="40" placeholder=" "><span>Minimum sharpness</span></label><label class="field"><input id="min_w" type="number" step="any" value="200" placeholder=" "><span>Minimum width in source pixels</span></label><label class="field"><input id="min_h" type="number" step="any" value="200" placeholder=" "><span>Minimum height in source pixels</span></label><label class="field"><input id="min_side" type="number" value="800" placeholder=" "><span>Output: minimum short side</span></label><label class="field"><input id="target" type="number" value="2048" placeholder=" "><span>Output: maximum long side</span></label><label class="field"><select id="upscaler"><option value="nomos">2x NomosUni (faster)</option><option value="gtav">4x Textures GTAV (slower)</option><option value="none">None (plain resize)</option></select><span>Upscaler</span></label></div></div>
+<div class="section"><div class="panel"><h2 class="panel-title t-title">Extraction</h2><p class="t-label">Crop framings</p><label class="sw-row"><span class="t-body">Whole character</span><span class="switch"><input type="checkbox" name="crop" value="person" checked><i></i></span></label><label class="sw-row"><span class="t-body">Half body</span><span class="switch"><input type="checkbox" name="crop" value="halfbody" checked><i></i></span></label><label class="sw-row"><span class="t-body">Head</span><span class="switch"><input type="checkbox" name="crop" value="head" checked><i></i></span></label><label class="sw-row"><span class="t-body">Only the largest framing per character</span><span class="switch"><input type="checkbox" id="one_each" checked><i></i></span></label><label class="field"><input id="change" type="number" step="any" value="6" placeholder=" "><span>Frame change sensitivity (lower keeps more)</span></label><label class="field"><input id="max_gap" type="number" step="any" value="2" placeholder=" "><span>Longest gap between picks (seconds)</span></label><label class="field"><input id="threshold" type="number" step="any" value="" placeholder=" "><span>Match threshold (empty is automatic)</span></label><label class="field"><input id="pad" type="number" step="any" value="0.08" placeholder=" "><span>Crop margin</span></label><label class="field"><input id="blur" type="number" step="any" value="40" placeholder=" "><span>Minimum sharpness</span></label><label class="field"><input id="min_w" type="number" step="any" value="200" placeholder=" "><span>Minimum width in source pixels</span></label><label class="field"><input id="min_h" type="number" step="any" value="200" placeholder=" "><span>Minimum height in source pixels</span></label></div></div>
 <div class="section"><div style="display:flex;flex-direction:column;gap:12px"><button class="btn filled big" data-act="start" type="button">Start</button><button class="btn danger big" data-act="stop" type="button">Stop</button></div></div>
 </div>
 <div class="monitor-wrap"><div class="monitor">
@@ -620,7 +626,14 @@
 <div class="progress" id="progress"><div></div></div><div id="error" class="t-body" role="alert"></div></div>
 <div class="tabs" role="tablist"><button class="tab" role="tab" data-tab="dataset" aria-selected="true">Dataset</button><button class="tab" role="tab" data-tab="log" aria-selected="false">Log</button></div>
 <div class="tabpanes">
-<section id="pane-dataset" class="active"><div class="panel tight"><div class="row between"><h2 class="panel-title t-title" id="count">0 images</h2><button class="btn tonal small" id="finalize" type="button">Upscale and resize</button><button class="btn tonal small" id="sort" type="button">Sort by similarity</button><a class="btn tonal small" href="/api/download">Download ZIP</a></div><div class="gallery" id="gallery"></div></div></section>
+<section id="pane-dataset" class="active"><div class="panel tight">
+<div class="seg" id="viewSeg"><button type="button" data-view="all" aria-pressed="true">Dataset</button><button type="button" data-view="similar" aria-pressed="false">Sort by similarity</button><button type="button" data-view="upscale" aria-pressed="false">Upscale image</button></div>
+<div class="view active" id="view-all"><div class="row between"><h2 class="panel-title t-title" id="count">0 images</h2><a class="btn tonal small" href="/api/download">Download ZIP</a></div><div class="gallery" id="gallery"></div></div>
+<div class="view" id="view-similar"><p class="t-body">Tap the images to keep. The sharpest of each group is already ticked. The rest of this list moves to the trash folder.</p>
+<label class="field"><input id="limit" type="number" step="any" value="0.95" placeholder=" "><span>Similarity (higher is stricter, 0.90 to 0.99)</span></label>
+<div class="row between"><button class="btn tonal small" type="button" id="sort">Group images</button><button class="btn danger small" type="button" id="keep" disabled>Keep selected</button></div><div id="groups"></div></div>
+<div class="view" id="view-upscale"><label class="field"><input id="min_side" type="number" value="800" placeholder=" "><span>Output: minimum short side</span></label><label class="field"><input id="target" type="number" value="2048" placeholder=" "><span>Output: maximum long side</span></label><label class="field"><select id="upscaler"><option value="nomos">2x NomosUni (faster)</option><option value="gtav">4x Textures GTAV (slower)</option><option value="none">None (plain resize)</option></select><span>Upscaler</span></label><button class="btn filled big" type="button" id="finalize">Upscale and resize</button></div>
+</div></section>
 <section id="pane-log"><div class="logbox" id="logBox" style="min-height:360px"></div></section>
 </div></div></div></div>
 <script>
@@ -632,19 +645,50 @@ async function post(url,body){
   const r=await fetch(url,{method:"POST",headers:{"X-Requested-With":"frameforge-gui"},body:file?body:JSON.stringify(body||{})});
   $("error").textContent=r.ok?"":((await r.json().catch(()=>({}))).error||"Request failed: "+r.status);
 }
+let sortId=0,ver="",stamp=0,gseen="",shown=[],armed=false;
+const picked=new Set(),known=new Set(),thumbs=new Map();
+function thumb(f){
+  const img=el("img",{alt:f,loading:"lazy",decoding:"async"});let tries=0;
+  const url="/api/thumb?name="+encodeURIComponent(f)+"&v="+stamp;
+  img.onerror=()=>{if(tries++<4)setTimeout(()=>img.src=url+"&r="+tries,1000*tries)};
+  img.src=url;return img;
+}
+function keepLabel(){
+  const k=shown.filter(f=>picked.has(f)).length,b=$("keep");
+  b.disabled=!k||k===shown.length;armed=false;
+  b.textContent=shown.length?`Keep ${k}, remove ${shown.length-k}`:"Keep selected";
+}
+function renderGroups(groups){
+  shown=groups.flat();
+  for(const g of groups){if(!g.some(f=>known.has(f)))picked.add(g[0]);g.forEach(f=>known.add(f))}
+  $("groups").replaceChildren(...groups.map((g,i)=>{
+    const box=el("div",{className:"group"}),grid=el("div",{className:"gallery"});
+    box.append(el("p",{className:"t-label",textContent:`Group ${i+1} · ${g.length} image${g.length>1?"s":""}`}),grid);
+    grid.append(...g.map(f=>{const fig=el("figure",{className:"pick"+(picked.has(f)?" sel":""),tabIndex:0,title:f});
+      const flip=()=>{picked.has(f)?picked.delete(f):picked.add(f);fig.classList.toggle("sel",picked.has(f));keepLabel()};
+      fig.onclick=flip;fig.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();flip()}};
+      fig.append(thumb(f));return fig}));
+    return box}));
+  keepLabel();
+}
 const del=(kind,name)=>post("/api/delete",{kind,name});
 async function poll(){
   if(busy)return; busy=true;
   try{
     const s=await(await fetch("/api/poll?l="+n)).json(), run=s.status==="running";
     for(const [t,lvl,msg] of s.log){$("logBox").append(el("div",{textContent:t+"  "+msg}));n++}
-    $("chip").textContent=run?"Extracting":"Idle"; $("chip").className="status"+(run?" train":"");
+    $("chip").textContent=run?"Working":"Idle"; $("chip").className="status"+(run?" train":"");
     $("phase").textContent=s.current; $("work").textContent=s.work; $("progress").firstChild.style.width=s.progress*100+"%";
     all('[data-act="start"]').forEach(b=>b.disabled=run); all('[data-act="stop"]').forEach(b=>b.disabled=!run);
     for(const k of ["refs","videos"]) $(k).replaceChildren(...s[k].map(f=>el("button",{className:"chip",textContent:f+" ×",title:"Remove "+f,onclick:()=>del(k,f)})));
     $("count").textContent=s.dataset.length+" images";
-    if(seen!==s.dataset.join("|")+run){seen=s.dataset.join("|")+run;
-      $("gallery").replaceChildren(...s.dataset.map(f=>{const g=el("figure");g.append(el("img",{src:"/api/image?name="+encodeURIComponent(f),alt:f,loading:"lazy"}),el("button",{className:"chip",textContent:"×",title:"Delete "+f,onclick:()=>del("dataset",f)}));return g}))}
+    if(!run && ver!==s.status+s.progress){ver=s.status+s.progress;stamp++}
+    const key=s.dataset.join("|")+stamp;
+    if(seen!==key){seen=key;
+      $("gallery").replaceChildren(...s.dataset.map(f=>{const g=el("figure");g.append(thumb(f),el("button",{className:"chip",type:"button",textContent:"×",title:"Delete "+f,onclick:()=>del("dataset",f)}));return g}))}
+    if(sortId!==s.sort_id){sortId=s.sort_id;picked.clear();known.clear();gseen=""}
+    const gkey=JSON.stringify(s.groups)+stamp;
+    if(gseen!==gkey){gseen=gkey;renderGroups(s.groups)}
   }catch{$("error").textContent="Server unreachable."} finally{busy=false}
 }
 all('[data-act="start"]').forEach(b=>b.onclick=()=>{const o={crop:[...all('input[name="crop"]:checked')].map(c=>c.value),one_each:$("one_each").checked};for(const i of ["change","max_gap","threshold","pad","blur","min_w","min_h","min_side","target","upscaler"])o[i]=$(i).value;post("/api/start",o)});
@@ -659,7 +703,11 @@ function sync(){const dark=root.getAttribute("data-theme")==="dark";toggle.inner
 toggle.onclick=()=>{const next=root.getAttribute("data-theme")==="dark"?"light":"dark";root.setAttribute("data-theme",next);try{localStorage.setItem("frameforge-theme",next)}catch(e){}sync()};
 sync();
 $("finalize").onclick=()=>post("/api/finalize",{upscaler:$("upscaler").value,min_side:$("min_side").value,target:$("target").value});
-$("sort").onclick=()=>post("/api/sort");
+$("sort").onclick=()=>post("/api/sort",{limit:$("limit").value});
+$("keep").onclick=()=>{const b=$("keep");
+  if(!armed){armed=true;b.textContent="Tap again to confirm";return}
+  post("/api/keep",{keep:shown.filter(f=>picked.has(f)),shown}).then(keepLabel)};
+all("#viewSeg button").forEach(b=>b.onclick=()=>{all("#viewSeg button").forEach(x=>x.setAttribute("aria-pressed",x===b));all(".view").forEach(v=>v.classList.toggle("active",v.id==="view-"+b.dataset.view))});
 poll(); setInterval(poll,1000);
 </script>
 </body>

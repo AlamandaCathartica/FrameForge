@@ -109,30 +109,133 @@ class Engine:
     self.stop_flag = threading.Event()
     self.lock = threading.Lock()
     self.status, self.progress, self.saved, self.current = "idle", 0.0, 0, ""
-    self.order, self.models = [], {}
+    self.order, self.groups, self.models = [], [], {}
+    self.cache, self.sort_id = {}, 0
 
-  def sort_similar(self):
-    """Order the dataset so look-alike images sit next to each other."""
+  def embed(self, names):
+    """Unit-length CLIP image features (tiny pixel thumbnails in demo mode)."""
     import numpy as np
     from PIL import Image
+    keys = [(n, (self.dirs["dataset"] / n).stat().st_mtime_ns) for n in names]
+    todo = [k for k in keys if k not in self.cache]
+    if todo and not self.demo:
+      import torch
+      from transformers import CLIPImageProcessor, CLIPVisionModelWithProjection
+      device = "cuda" if torch.cuda.is_available() else "cpu"
+      if "clip" not in self.models:
+        self.log("Loading CLIP for grouping")
+        repo = "openai/clip-vit-base-patch32"
+        self.models["clip"] = (CLIPImageProcessor.from_pretrained(repo),
+                               CLIPVisionModelWithProjection.from_pretrained(repo).to(device).eval())
+      processor, model = self.models["clip"]
+    for start in range(0, len(todo), 64):
+      if self.stop_flag.is_set():
+        raise RuntimeError("Grouping stopped")
+      batch, images = todo[start:start + 64], []
+      for n, _ in batch:
+        with Image.open(self.dirs["dataset"] / n) as im:
+          images.append(im.convert("RGB"))
+      if self.demo:
+        feats = np.stack([np.asarray(im.resize((24, 24)), np.float32).ravel() for im in images])
+      else:
+        with torch.no_grad():
+          inputs = processor(images=images, return_tensors="pt").to(device)
+          feats = model(**inputs).image_embeds.float().cpu().numpy()
+      feats = feats / np.linalg.norm(feats, axis=1, keepdims=True).clip(1e-8)
+      self.cache.update(zip(batch, feats))
+      self.progress = (start + len(batch)) / len(todo)
+    return np.stack([self.cache[k] for k in keys])
+
+  def sharpness(self, name):
+    import cv2
+    import numpy as np
+    from PIL import Image
+    with Image.open(self.dirs["dataset"] / name) as im:
+      img = im.convert("L")
+    img.thumbnail((512, 512))
+    return cv2.Laplacian(np.asarray(img), cv2.CV_64F).var()
+
+  def sort_similar(self, limit=0.95):
+    """Group look-alikes; the sharpest image of each group comes first."""
+    import numpy as np
     names = self.files("dataset")
-    feats = []
-    for n in names:
-      with Image.open(self.dirs["dataset"] / n) as im:
-        feats.append(np.asarray(im.convert("RGB").resize((24, 24), Image.BILINEAR), np.float32).ravel())
+    groups = []
     if names:
-      feats = np.stack(feats)
+      feats = self.embed(names)
       left = np.ones(len(names), bool)
-      i, order = 0, []
-      while True:
-        order.append(names[i])
-        left[i] = False
-        if not left.any():
-          break
-        rest = np.flatnonzero(left)
-        i = int(rest[np.abs(feats[rest] - feats[i]).mean(axis=1).argmin()])
-      self.order = order
-    self.log(f"Sorted {len(names)} images by similarity")
+      for i in range(len(names)):
+        if not left[i]:
+          continue
+        sims = feats @ feats[i]
+        members = np.flatnonzero(left & ((sims >= limit) | (np.arange(len(names)) == i)))
+        left[members] = False
+        group = [names[k] for k in members[np.argsort(-sims[members])]]
+        if len(group) > 1:
+          best = max(group, key=self.sharpness)
+          group.remove(best)
+          group.insert(0, best)
+        groups.append(group)
+    self.groups, self.order = groups, [n for g in groups for n in g]
+    self.sort_id += 1
+    self.log(f"Grouped {len(names)} images into {len(groups)} groups")
+
+  def start_sort(self, limit):
+    with self.lock:
+      if self.status == "running":
+        raise RuntimeError("Wait for the current job to finish.")
+      self.status, self.progress, self.current = "running", 0.0, "Grouping"
+      self.stop_flag.clear()
+
+    def job():
+      try:
+        self.sort_similar(limit)
+        self.progress = 1.0
+      except Exception as e:  # noqa: BLE001
+        self.log(f"Grouping failed: {type(e).__name__}: {e}", "error")
+      finally:
+        self.status, self.current = "idle", ""
+
+    threading.Thread(target=job, daemon=True).start()
+
+  def save_png(self, img, path):
+    part = path.with_name(path.name + ".part")
+    img.save(part, "PNG")
+    part.replace(path)
+
+  def similar(self):
+    have = set(self.files("dataset"))
+    return [g for g in ([n for n in group if n in have] for group in self.groups) if g]
+
+  def keep_only(self, keep, shown):
+    """Move the shown-but-unselected images to trash/ so a mistake can be undone."""
+    with self.lock:
+      if self.status == "running":
+        raise RuntimeError("Wait for the current job to finish.")
+      have = set(self.files("dataset"))
+      if not have & set(keep):
+        raise RuntimeError("Select at least one image to keep.")
+      trash = self.work / "trash"
+      trash.mkdir(exist_ok=True)
+      drop = (have & set(shown)) - set(keep)
+      for n in drop:
+        (self.dirs["dataset"] / n).replace(trash / n)
+    self.log(f"Kept {len(have) - len(drop)} images, moved {len(drop)} to {trash}", "ok")
+
+  def thumb(self, name):
+    """Small cached JPEG, so the gallery doesn't pull full-size files through the tunnel."""
+    from PIL import Image
+    src = self.dirs["dataset"] / name
+    cache = Path(tempfile.gettempdir()) / "frameforge_thumbs"
+    cache.mkdir(exist_ok=True)
+    out = cache / f"{name}.{src.stat().st_mtime_ns}.jpg"
+    if not out.exists():
+      with Image.open(src) as im:
+        img = im.convert("RGB")
+      img.thumbnail((320, 320))
+      part = out.with_name(f"{out.name}.{threading.get_ident()}")
+      img.save(part, "JPEG", quality=85)
+      part.replace(out)
+    return out.read_bytes()
 
   def gallery(self):
     names = self.files("dataset")
@@ -190,7 +293,7 @@ class Engine:
         if o["upscaler"] in UPSCALERS and min(img.size) < o["min_side"]:
           img = self.upscale(img, o["upscaler"])
         size = output_size(max(img.size), ratio, o["min_side"], o["target"])
-        ImageOps.fit(img, size, Image.LANCZOS).save(path)
+        self.save_png(ImageOps.fit(img, size, Image.LANCZOS), path)
         done += 1
       self.progress = 1.0
       self.log(f"Resized {done} images in {time.time() - began:.0f} s", "ok")
@@ -295,7 +398,7 @@ class Engine:
           lap("match")
           if far:
             continue
-          crop.save(self.dirs["dataset"] / f"{Path(name).stem}_{i:07d}_{n}_{label}.png")
+          self.save_png(crop, self.dirs["dataset"] / f"{Path(name).stem}_{i:07d}_{n}_{label}.png")
           lap("save")
           self.saved += 1
         if picks % 100 == 0:
@@ -333,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
 
   def _json_body(self):
     n = int(self.headers.get("Content-Length") or 0)
-    if n > 2_000_000:
+    if n > 8_000_000:
       raise ValueError("Request too large")
     raw = self.rfile.read(n) if n else b"{}"
     return json.loads(raw or b"{}")
@@ -374,9 +477,11 @@ class Handler(BaseHTTPRequestHandler):
       n = int(q.get("l", 0))
       return self._send(200, {"status": MAKER.status, "progress": MAKER.progress, "current": MAKER.current,
                               "work": str(MAKER.work), "log": LOG[n:],
-                              "videos": MAKER.files("videos"), "refs": MAKER.files("refs"), "dataset": MAKER.gallery()})
+                              "videos": MAKER.files("videos"), "refs": MAKER.files("refs"), "dataset": MAKER.gallery(), "groups": MAKER.similar(), "sort_id": MAKER.sort_id})
     if u.path == "/api/image" and q.get("name") in MAKER.files("dataset"):
       return self._send(200, (MAKER.dirs["dataset"] / q["name"]).read_bytes(), "image/png")
+    if u.path == "/api/thumb" and q.get("name") in MAKER.files("dataset"):
+      return self._send(200, MAKER.thumb(q["name"]), "image/jpeg")
     if u.path == "/api/download":
       return self._download()
     return self._send(404, {"error": "not found"})
@@ -441,9 +546,9 @@ class Handler(BaseHTTPRequestHandler):
           upscaler=body.get("upscaler", "nomos"), target=min(4096, max(1600, int(body.get("target") or 2048))),
           min_side=min(900, max(256, int(body.get("min_side") or 800)))))
       elif u.path == "/api/sort":
-        if MAKER.status == "running":
-          raise RuntimeError("Wait for extraction to finish.")
-        MAKER.sort_similar()
+        MAKER.start_sort(min(0.999, max(0.5, float(body.get("limit") or 0.95))))
+      elif u.path == "/api/keep":
+        MAKER.keep_only(body.get("keep") or [], body.get("shown") or [])
       elif u.path == "/api/stop":
         MAKER.stop_flag.set()
       elif u.path == "/api/delete":

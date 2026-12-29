@@ -4,3 +4,4 @@ pillow
 numpy
 git+https://github.com/asomoza/image_gen_aux.git@e08ae3db5edfb5237ec84f560bba3ac4e7ad8613
 onnxruntime-gpu; sys_platform != "darwin"
+transformers
