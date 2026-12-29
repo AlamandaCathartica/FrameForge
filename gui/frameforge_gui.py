@@ -49,22 +49,55 @@ def best_frames(cap, change, max_gap, stop):
     yield best[1], best[2]
 
 
-def find_boxes(frame, mode):
-  """Return [(label, box)]. "any" also keeps half bodies and close-ups."""
+FRAMINGS = ("person", "halfbody", "head")  # largest first
+
+
+def find_boxes(frame, modes, one_each):
+  """Return [(label, box)] for the chosen framings. With one_each, a smaller
+  framing is added only where a larger chosen one doesn't already cover it."""
   from imgutils.detect import detect_halfbody, detect_heads, detect_person
-  if mode != "any":
-    fn = {"person": detect_person, "halfbody": detect_halfbody, "head": detect_heads}[mode]
-    return [(mode, b) for b, _, _ in fn(frame)]
-  found = [("person", b) for b, _, _ in detect_person(frame)]
-  # add half bodies and heads only where no larger box already covers them
-  for label, fn in (("halfbody", detect_halfbody), ("head", detect_heads)):
-    for b, _, _ in fn(frame):
+  detectors = {"person": detect_person, "halfbody": detect_halfbody, "head": detect_heads}
+  found = []
+  for label in FRAMINGS:
+    if label not in modes:
+      continue
+    larger = [o for _, o in found] if one_each else []
+    for b, _, _ in detectors[label](frame):
       area = max(1, (b[2] - b[0]) * (b[3] - b[1]))
-      covered = any(max(0, min(b[2], o[2]) - max(b[0], o[0])) *
-                    max(0, min(b[3], o[3]) - max(b[1], o[1])) / area > 0.7 for _, o in found)
-      if not covered:
+      if not any(max(0, min(b[2], o[2]) - max(b[0], o[0])) *
+                 max(0, min(b[3], o[3]) - max(b[1], o[1])) / area > 0.7 for o in larger):
         found.append((label, b))
   return found
+
+
+UPSCALERS = {"nomos": "Phips/2xNomosUni_esrgan_multijpg", "gtav": "Phips/4xTextures_GTAV_rgt-s"}
+RATIOS = ((1, 1), (3, 4), (4, 3), (2, 3), (3, 2), (9, 16), (16, 9))
+
+
+def fit_box(box, W, H):
+  """Grow a crop to the closest standard ratio, using more of the frame so the
+  character is not cut. Returns (box, ratio)."""
+  x0, y0, x1, y1 = box
+  bw, bh, cx, cy = x1 - x0, y1 - y0, (x0 + x1) / 2, (y0 + y1) / 2
+  options = []
+  for a, b in RATIOS:
+    w = max(bw, bh * a / b)
+    h = w * b / a
+    scale = min(1, W / w, H / h)  # below 1 only when the frame is too small
+    w, h = w * scale, h * scale
+    kept = min(1, w / bw) * min(1, h / bh)
+    options.append((-round(kept, 3), w * h, w, h, (a, b)))
+  _, _, w, h, ratio = min(options)
+  left, top = min(max(0, cx - w / 2), W - w), min(max(0, cy - h / 2), H - h)
+  return (round(left), round(top), round(left + w), round(top + h)), ratio
+
+
+def output_size(long_side, ratio, min_side, max_side):
+  """Exact-ratio size: short side >= min_side, long side <= max_side."""
+  a, b = ratio
+  low = -(-min_side // min(a, b))
+  k = min(max(round(long_side / max(a, b)), low), max_side // max(a, b))
+  return a * k, b * k
 
 
 class Engine:
@@ -76,26 +109,44 @@ class Engine:
     self.stop_flag = threading.Event()
     self.lock = threading.Lock()
     self.status, self.progress, self.saved, self.current = "idle", 0.0, 0, ""
-    self.groups = []
+    self.order, self.models = [], {}
 
-  def check_dupes(self, limit=6):
-    """Group look-alike results, sharpest first. Nothing is deleted."""
-    import cv2
-    import imagehash
+  def sort_similar(self):
+    """Order the dataset so look-alike images sit next to each other."""
     import numpy as np
     from PIL import Image
-    groups = []
-    for n in self.files("dataset"):
+    names = self.files("dataset")
+    feats = []
+    for n in names:
       with Image.open(self.dirs["dataset"] / n) as im:
-        h = imagehash.phash(im)
-        sharp = cv2.Laplacian(np.array(im.convert("L")), cv2.CV_64F).var()
-      g = next((g for g in groups if h - g[0] <= limit), None)
-      if g is None:
-        g = (h, [])
-        groups.append(g)
-      g[1].append((sharp, n))
-    self.groups = [[n for _, n in sorted(g[1], reverse=True)] for g in groups if len(g[1]) > 1]
-    self.log(f"Duplicate check: {len(self.groups)} groups found")
+        feats.append(np.asarray(im.convert("RGB").resize((24, 24), Image.BILINEAR), np.float32).ravel())
+    if names:
+      feats = np.stack(feats)
+      left = np.ones(len(names), bool)
+      i, order = 0, []
+      while True:
+        order.append(names[i])
+        left[i] = False
+        if not left.any():
+          break
+        rest = np.flatnonzero(left)
+        i = int(rest[np.abs(feats[rest] - feats[i]).mean(axis=1).argmin()])
+      self.order = order
+    self.log(f"Sorted {len(names)} images by similarity")
+
+  def gallery(self):
+    names = self.files("dataset")
+    have, known = set(names), set(self.order)
+    return [n for n in self.order if n in have] + [n for n in names if n not in known]
+
+  def upscale(self, img, model):
+    import torch
+    from image_gen_aux import UpscaleWithModel
+    if model not in self.models:
+      self.log(f"Loading upscaler {UPSCALERS[model]}")
+      device = "cuda" if torch.cuda.is_available() else "cpu"
+      self.models[model] = UpscaleWithModel.from_pretrained(UPSCALERS[model]).to(device)
+    return self.models[model](img, tiling=True, tile_width=512, tile_height=512)
 
   def files(self, kind):
     ext = VIDEO_EXT if kind == "videos" else IMAGE_EXT
@@ -105,18 +156,67 @@ class Engine:
     with self.lock:
       if self.status == "running":
         raise RuntimeError("Extraction is already running.")
+      if not opts["crop"]:
+        raise RuntimeError("Choose at least one crop framing.")
       if not self.files("videos") or not self.files("refs"):
         raise RuntimeError("Add at least one video and one reference image.")
       self.status, self.progress, self.saved = "running", 0.0, 0
       self.stop_flag.clear()
     threading.Thread(target=self._run, args=(opts,), daemon=True).start()
 
+  def finalize(self, o):
+    """Upscale and resize whatever is still in the dataset. Finished files are skipped."""
+    with self.lock:
+      if self.status == "running":
+        raise RuntimeError("Wait for the current job to finish.")
+      self.status, self.progress = "running", 0.0
+      self.stop_flag.clear()
+    threading.Thread(target=self._finalize, args=(o,), daemon=True).start()
+
+  def _finalize(self, o):
+    try:
+      from PIL import Image, ImageOps
+      names, done, began = self.files("dataset"), 0, time.time()
+      for i, n in enumerate(names):
+        if self.stop_flag.is_set():
+          break
+        self.current, self.progress = f"Resizing {i + 1}/{len(names)}", i / len(names)
+        path = self.dirs["dataset"] / n
+        with Image.open(path) as im:
+          img = im.convert("RGB")
+        ratio = min(RATIOS, key=lambda r: abs(img.width / img.height - r[0] / r[1]))
+        if img.size == output_size(max(img.size), ratio, o["min_side"], o["target"]):
+          continue
+        if o["upscaler"] in UPSCALERS and min(img.size) < o["min_side"]:
+          img = self.upscale(img, o["upscaler"])
+        size = output_size(max(img.size), ratio, o["min_side"], o["target"])
+        ImageOps.fit(img, size, Image.LANCZOS).save(path)
+        done += 1
+      self.progress = 1.0
+      self.log(f"Resized {done} images in {time.time() - began:.0f} s", "ok")
+    except Exception as e:  # noqa: BLE001
+      self.log(f"Resize failed: {type(e).__name__}: {e}", "error")
+    finally:
+      self.status, self.current = "idle", ""
+
+  def check_gpu(self):
+    try:
+      import torch  # loads the CUDA libraries ONNX Runtime needs
+      import onnxruntime as ort
+      if hasattr(ort, "preload_dlls"):
+        ort.preload_dlls()
+      ok = torch.cuda.is_available() and "CUDAExecutionProvider" in ort.get_available_providers()
+      self.log("GPU is available" if ok else "WARNING: no GPU for the models, extraction will be very slow",
+               "ok" if ok else "error")
+    except Exception as e:  # noqa: BLE001
+      self.log(f"GPU check failed: {e}", "error")
+
   def _run(self, o):
     try:
       (self._demo if self.demo else self._extract)(o)
       self.log(f"{'Stopped' if self.stop_flag.is_set() else 'Done'}: {self.saved} images saved", "ok")
-      self.current = "Checking duplicates"
-      self.check_dupes()
+      self.current = "Sorting"
+      self.sort_similar()
     except Exception as e:  # noqa: BLE001
       self.log(f"Extraction failed: {type(e).__name__}: {e}", "error")
     finally:
@@ -146,7 +246,19 @@ class Engine:
     import numpy as np
     from PIL import Image
     from imgutils.metrics import ccip_default_threshold, ccip_difference, ccip_extract_feature
-    from imgutils.upscale import upscale_with_cdc
+
+    self.check_gpu()
+    spent = dict.fromkeys(("decode", "detect", "match", "save"), 0.0)
+    picks, mark = 0, time.time()
+
+    def lap(stage):
+      nonlocal mark
+      now = time.time()
+      spent[stage] += now - mark
+      mark = now
+
+    def report():
+      self.log(f"{picks} frames checked. Time: " + ", ".join(f"{k} {v:.0f} s" for k, v in spent.items()))
 
     self.log("Reading references (models download on first run)")
     refs = [ccip_extract_feature(str(self.dirs["refs"] / n)) for n in self.files("refs")]
@@ -158,29 +270,38 @@ class Engine:
       cap = cv2.VideoCapture(str(self.dirs["videos"] / name))
       fps = cap.get(cv2.CAP_PROP_FPS) or 24
       total = max(1, cap.get(cv2.CAP_PROP_FRAME_COUNT))
+      mark = time.time()
       for i, bgr in best_frames(cap, o["change"], o["max_gap"], self.stop_flag):
         self.progress = (v + min(1, i / total)) / len(videos)
         frame = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-        for n, (label, box) in enumerate(find_boxes(frame, o["crop"])):
+        lap("decode")
+        boxes = find_boxes(frame, o["crop"], o["one_each"])
+        lap("detect")
+        picks += 1
+        for n, (label, box) in enumerate(boxes):
           if self.stop_flag.is_set():
             break
           x0, y0, x1, y1 = box
-          dx, dy = (x1 - x0) * o["pad"], (y1 - y0) * o["pad"]
-          crop = frame.crop((max(0, int(x0 - dx)), max(0, int(y0 - dy)),
-                   min(frame.width, int(x1 + dx)), min(frame.height, int(y1 + dy))))
           if x1 - x0 < o["min_w"] or y1 - y0 < o["min_h"]:
             continue
+          dx, dy = (x1 - x0) * o["pad"], (y1 - y0) * o["pad"]
+          area, _ = fit_box((max(0, x0 - dx), max(0, y0 - dy), min(frame.width, x1 + dx),
+                                 min(frame.height, y1 + dy)), frame.width, frame.height)
+          crop = frame.crop(area)
           if cv2.Laplacian(np.array(crop.convert("L")), cv2.CV_64F).var() < o["blur"]:
             continue
           feat = ccip_extract_feature(crop)
-          if float(np.median([ccip_difference(feat, r) for r in refs])) > limit:
+          far = float(np.median([ccip_difference(feat, r) for r in refs])) > limit
+          lap("match")
+          if far:
             continue
-          if o["upscale"] and max(crop.size) < o["target"]:
-            crop = upscale_with_cdc(crop, silent=True)
-          crop.thumbnail((o["target"], o["target"]), Image.LANCZOS)
           crop.save(self.dirs["dataset"] / f"{Path(name).stem}_{i:07d}_{n}_{label}.png")
+          lap("save")
           self.saved += 1
+        if picks % 100 == 0:
+          report()
       cap.release()
+      report()
       if self.stop_flag.is_set():
         return
     self.progress = 1.0
@@ -252,8 +373,8 @@ class Handler(BaseHTTPRequestHandler):
     if u.path == "/api/poll":
       n = int(q.get("l", 0))
       return self._send(200, {"status": MAKER.status, "progress": MAKER.progress, "current": MAKER.current,
-                              "work": str(MAKER.work), "groups": [g for g in ([n for n in x if n in MAKER.files("dataset")] for x in MAKER.groups) if len(g) > 1], "log": LOG[n:],
-                              **{k: MAKER.files(k) for k in MAKER.dirs}})
+                              "work": str(MAKER.work), "log": LOG[n:],
+                              "videos": MAKER.files("videos"), "refs": MAKER.files("refs"), "dataset": MAKER.gallery()})
     if u.path == "/api/image" and q.get("name") in MAKER.files("dataset"):
       return self._send(200, (MAKER.dirs["dataset"] / q["name"]).read_bytes(), "image/png")
     if u.path == "/api/download":
@@ -310,14 +431,19 @@ class Handler(BaseHTTPRequestHandler):
       body = self._json_body()
       if u.path == "/api/start":
         MAKER.start(dict(
-          crop=body.get("crop", "any"), upscale=bool(body.get("upscale", True)),
+          crop=[m for m in body.get("crop", FRAMINGS) if m in FRAMINGS], one_each=bool(body.get("one_each", True)), upscaler=body.get("upscaler", "nomos"),
           change=max(0.5, float(body.get("change") or 6)), max_gap=max(0.1, float(body.get("max_gap") or 2)), threshold=float(body.get("threshold") or 0),
           pad=float(body.get("pad") or 0.08), blur=float(body.get("blur") or 0),
-          min_w=int(body.get("min_w") or 0), min_h=int(body.get("min_h") or 0), target=max(256, int(body.get("target") or 1024))))
-      elif u.path == "/api/dupes":
+          min_w=int(body.get("min_w") or 0), min_h=int(body.get("min_h") or 0), target=min(4096, max(1600, int(body.get("target") or 2048))),
+          min_side=min(900, max(256, int(body.get("min_side") or 800)))))
+      elif u.path == "/api/finalize":
+        MAKER.finalize(dict(
+          upscaler=body.get("upscaler", "nomos"), target=min(4096, max(1600, int(body.get("target") or 2048))),
+          min_side=min(900, max(256, int(body.get("min_side") or 800)))))
+      elif u.path == "/api/sort":
         if MAKER.status == "running":
           raise RuntimeError("Wait for extraction to finish.")
-        MAKER.check_dupes(int(body.get("limit") or 6))
+        MAKER.sort_similar()
       elif u.path == "/api/stop":
         MAKER.stop_flag.set()
       elif u.path == "/api/delete":
